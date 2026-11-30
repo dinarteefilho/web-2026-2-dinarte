@@ -202,10 +202,10 @@ export default function Upload() {
       <div className="flex items-center gap-3">
         <div className="w-8 h-8 rounded-lg bg-gray-900 flex items-center justify-center">
           <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
           </svg>
         </div>
-        <span className="text-lg font-bold text-gray-900">FileApp</span>
+        <span className="text-lg font-bold text-gray-900">Cofre de Garantias</span>
       </div>
 
       <nav className="hidden md:flex items-center gap-6 text-sm font-medium">

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { signOut } from 'aws-amplify/auth'
-import { FileText, Wallet, ShieldCheck, Clock, Download, Trash2 } from 'lucide-react'
+import { FileText, Wallet, ShieldCheck, Clock, Download, Trash2, Search, ArrowUpDown, FolderOpen } from 'lucide-react'
 import ChatBotIA from './Chat'
 import Avatar from './Avatar'
 import {
@@ -64,12 +64,34 @@ function BadgeLeitura({ status }: { status: Nota['status'] }) {
   )
 }
 
+type FiltroGarantia = 'todas' | 'ativas' | 'vencendo' | 'vencidas'
+type Ordem = 'recentes' | 'vencimento' | 'valor'
+
+const FILTROS: { id: FiltroGarantia; texto: string }[] = [
+  { id: 'todas', texto: 'Todas' },
+  { id: 'ativas', texto: 'Ativas' },
+  { id: 'vencendo', texto: 'Vencem em 30 dias' },
+  { id: 'vencidas', texto: 'Vencidas' },
+]
+
+function passaNoFiltro(nota: Nota, filtro: FiltroGarantia): boolean {
+  if (filtro === 'todas') return true
+  const dias = diasAteGarantia(nota.dados?.garantiaAte)
+  if (dias === null) return false
+  if (filtro === 'ativas') return dias >= 0
+  if (filtro === 'vencendo') return dias >= 0 && dias <= 30
+  return dias < 0
+}
+
 export default function Dashboard() {
   const navigate = useNavigate()
   const [notas, setNotas] = useState<Nota[]>([])
   const [carregando, setCarregando] = useState(true)
   const [erro, setErro] = useState<string | null>(null)
   const [ocupado, setOcupado] = useState<string | null>(null) // id da nota em download/exclusão
+  const [busca, setBusca] = useState('')
+  const [filtro, setFiltro] = useState<FiltroGarantia>('todas')
+  const [ordem, setOrdem] = useState<Ordem>('recentes')
 
   // Encerra a sessão do Cognito antes de voltar ao login
   // (sem isso, um novo login falha com "There is already a signed in user")
@@ -149,6 +171,40 @@ export default function Dashboard() {
     ]
   }, [notas])
 
+  // Aplica busca, filtro de garantia e ordenação sobre a lista
+  const visiveis = useMemo(() => {
+    const termo = busca.trim().toLowerCase()
+    const lista = notas.filter((n) => {
+      if (!passaNoFiltro(n, filtro)) return false
+      if (!termo) return true
+      const texto = [n.titulo, n.nomeArquivo, n.dados?.emitente, n.dados?.numeroDocumento]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return texto.includes(termo)
+    })
+    return [...lista].sort((a, b) => {
+      if (ordem === 'valor') return (b.dados?.valorTotal ?? 0) - (a.dados?.valorTotal ?? 0)
+      if (ordem === 'vencimento') {
+        // vencimento mais próximo primeiro; sem data vai para o fim
+        const da = diasAteGarantia(a.dados?.garantiaAte)
+        const db = diasAteGarantia(b.dados?.garantiaAte)
+        if (da === null && db === null) return 0
+        if (da === null) return 1
+        if (db === null) return -1
+        return da - db
+      }
+      return b.criadoEm.localeCompare(a.criadoEm)
+    })
+  }, [notas, busca, filtro, ordem])
+
+  const filtrando = busca.trim() !== '' || filtro !== 'todas'
+
+  function limparFiltros() {
+    setBusca('')
+    setFiltro('todas')
+  }
+
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
 
@@ -157,10 +213,10 @@ export default function Dashboard() {
         <div className="flex items-center gap-3">
           <div className="w-8 h-8 rounded-lg bg-gray-900 flex items-center justify-center">
             <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
             </svg>
           </div>
-          <span className="text-lg font-bold text-gray-900">FileApp</span>
+          <span className="text-lg font-bold text-gray-900">Cofre de Garantias</span>
         </div>
 
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
@@ -232,17 +288,83 @@ export default function Dashboard() {
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden mb-12">
           <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
             <h2 className="text-base font-semibold text-gray-900">Notas guardadas</h2>
-            <span className="text-xs text-gray-400">{notas.length} {notas.length === 1 ? 'nota' : 'notas'}</span>
+            <span className="text-xs text-gray-400">
+              {filtrando ? `${visiveis.length} de ${notas.length}` : notas.length}{' '}
+              {notas.length === 1 ? 'nota' : 'notas'}
+            </span>
           </div>
+
+          {/* Busca, filtros e ordenação */}
+          {!carregando && notas.length > 0 && (
+            <div className="px-6 py-4 border-b border-gray-100 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="relative lg:w-72">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <input
+                  type="search"
+                  value={busca}
+                  onChange={(e) => setBusca(e.target.value)}
+                  placeholder="Buscar por nota, loja ou arquivo"
+                  aria-label="Buscar notas"
+                  className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-gray-200 bg-white text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-300"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {FILTROS.map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setFiltro(f.id)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium border transition focus:outline-none focus:ring-2 focus:ring-gray-300 ${
+                      filtro === f.id
+                        ? 'bg-gray-900 text-white border-gray-900'
+                        : 'bg-white text-gray-600 border-gray-200 hover:border-gray-400'
+                    }`}
+                  >
+                    {f.texto}
+                  </button>
+                ))}
+
+                <div className="relative">
+                  <ArrowUpDown className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                  <select
+                    value={ordem}
+                    onChange={(e) => setOrdem(e.target.value as Ordem)}
+                    aria-label="Ordenar notas"
+                    className="pl-8 pr-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-300"
+                  >
+                    <option value="recentes">Mais recentes</option>
+                    <option value="vencimento">Vencimento mais próximo</option>
+                    <option value="valor">Maior valor</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
 
           {carregando ? (
             <p className="px-6 py-10 text-center text-sm text-gray-500">Carregando suas notas…</p>
           ) : notas.length === 0 ? (
-            <div className="px-6 py-10 text-center">
-              <p className="text-sm text-gray-500">Você ainda não guardou nenhuma nota fiscal.</p>
-              <Link to="/upload" className="mt-2 inline-block text-sm font-medium text-gray-900 underline">
+            <div className="px-6 py-14 text-center">
+              <div className="mx-auto w-14 h-14 rounded-full bg-gray-100 flex items-center justify-center mb-4">
+                <FolderOpen className="w-7 h-7 text-gray-400" aria-hidden="true" />
+              </div>
+              <p className="text-base font-semibold text-gray-900">Seu cofre está vazio</p>
+              <p className="text-sm text-gray-500 mt-1 max-w-sm mx-auto">
+                Envie a foto ou o PDF de uma nota fiscal. O sistema guarda o arquivo, lê os dados e acompanha a garantia.
+              </p>
+              <Link
+                to="/upload"
+                className="mt-5 inline-flex items-center gap-2 bg-gray-900 hover:bg-black text-white text-sm font-semibold px-4 py-2.5 rounded-lg transition"
+              >
                 Enviar a primeira nota
               </Link>
+            </div>
+          ) : visiveis.length === 0 ? (
+            <div className="px-6 py-12 text-center">
+              <p className="text-sm text-gray-500">Nenhuma nota encontrada com esses filtros.</p>
+              <button onClick={limparFiltros} className="mt-2 text-sm font-medium text-gray-900 underline">
+                Limpar filtros
+              </button>
             </div>
           ) : (
             <>
@@ -261,7 +383,7 @@ export default function Dashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {notas.map((nota) => (
+                    {visiveis.map((nota) => (
                       <tr key={nota.id} className="hover:bg-gray-50 transition">
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-3">
@@ -303,7 +425,7 @@ export default function Dashboard() {
 
               {/* Cards — mobile */}
               <ul className="sm:hidden divide-y divide-gray-100">
-                {notas.map((nota) => (
+                {visiveis.map((nota) => (
                   <li key={nota.id} className="px-4 py-4 flex items-center gap-3">
                     <FileTypeIcon type={tipoDoArquivo(nota)} />
                     <div className="flex-1 min-w-0">
