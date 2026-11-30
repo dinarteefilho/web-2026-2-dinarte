@@ -25,7 +25,7 @@ interface Aviso {
 
 const API_URL = (
   (import.meta.env.VITE_API_URL as string | undefined) ??
-  'https://emvuiak1q2.execute-api.us-east-1.amazonaws.com'
+  'https://api.dinarte.zangado.web.ufersa.dev.br'
 ).replace(/\/$/, '')
 
 async function chamarApi<T>(metodo: 'GET' | 'PUT', corpo?: unknown): Promise<T> {

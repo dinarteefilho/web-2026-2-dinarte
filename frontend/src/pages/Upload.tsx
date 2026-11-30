@@ -2,6 +2,7 @@ import { useState, useRef, type ChangeEvent, type DragEvent, type FormEvent } fr
 import { useNavigate, Link } from 'react-router-dom'
 import { signOut } from 'aws-amplify/auth'
 import Avatar from './Avatar'
+import { enviarNota, formatarData, formatarMoeda, type Nota } from './notasApi'
 
 interface UploadForm {
   title: string
@@ -15,10 +16,10 @@ interface FormErrors {
   file?: string
 }
 
-const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'application/pdf', 'application/zip',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
-const MAX_SIZE_MB = 20
-const MAX_SIZE_BYTES = MAX_SIZE_MB * 1024 * 1024
+const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf']
+const MAX_IMAGE_MB = 15 // a foto é reduzida no navegador antes de enviar
+const MAX_PDF_MB = 4 // PDFs seguem como estão; o limite da API é ~4 MB
+const MAX_LADO_PX = 1600
 
 function validate(form: UploadForm): FormErrors {
   const errors: FormErrors = {}
@@ -36,11 +37,13 @@ function validate(form: UploadForm): FormErrors {
   }
 
   if (!form.file) {
-    errors.file = 'Selecione um arquivo para enviar.'
+    errors.file = 'Selecione a nota fiscal (foto ou PDF).'
   } else if (!ALLOWED_TYPES.includes(form.file.type)) {
-    errors.file = 'Tipo de arquivo não permitido. Use PNG, JPEG, GIF, PDF, ZIP ou XLSX.'
-  } else if (form.file.size > MAX_SIZE_BYTES) {
-    errors.file = `O arquivo deve ter no máximo ${MAX_SIZE_MB} MB.`
+    errors.file = 'Tipo de arquivo não permitido. Use PNG, JPEG, WEBP ou PDF.'
+  } else if (form.file.type === 'application/pdf' && form.file.size > MAX_PDF_MB * 1024 * 1024) {
+    errors.file = `O PDF deve ter no máximo ${MAX_PDF_MB} MB.`
+  } else if (form.file.type !== 'application/pdf' && form.file.size > MAX_IMAGE_MB * 1024 * 1024) {
+    errors.file = `A imagem deve ter no máximo ${MAX_IMAGE_MB} MB.`
   }
 
   return errors
@@ -50,6 +53,46 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function lerComoBase64(arquivo: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const leitor = new FileReader()
+    leitor.onload = () => resolve(String(leitor.result).split(',')[1] ?? '')
+    leitor.onerror = () => reject(new Error('Não foi possível ler o arquivo escolhido.'))
+    leitor.readAsDataURL(arquivo)
+  })
+}
+
+// Fotos grandes (celular) são reduzidas para no máximo 1600 px e convertidas em JPEG:
+// o envio fica rápido e dentro do limite da API.
+function reduzirImagem(arquivo: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(arquivo)
+    const img = new Image()
+    img.onload = () => {
+      const escala = Math.min(1, MAX_LADO_PX / Math.max(img.width, img.height))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(img.width * escala)
+      canvas.height = Math.round(img.height * escala)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        URL.revokeObjectURL(url)
+        reject(new Error('Não foi possível processar a imagem neste navegador.'))
+        return
+      }
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+      URL.revokeObjectURL(url)
+      resolve(canvas.toDataURL('image/jpeg', 0.85).split(',')[1] ?? '')
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      reject(new Error('Não foi possível ler a imagem escolhida.'))
+    }
+    img.src = url
+  })
 }
 
 export default function Upload() {
@@ -70,7 +113,8 @@ export default function Upload() {
   const [submitted, setSubmitted] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const [success, setSuccess] = useState(false)
+  const [erroEnvio, setErroEnvio] = useState<string | null>(null)
+  const [resultado, setResultado] = useState<Nota | null>(null)
 
   function handleTextChange(e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) {
     const { name, value } = e.target
@@ -113,85 +157,179 @@ export default function Upload() {
     if (submitted) setErrors(validate(updated))
   }
 
+  function novoEnvio() {
+    setForm({ title: '', description: '', file: null })
+    setErrors({})
+    setSubmitted(false)
+    setResultado(null)
+    setErroEnvio(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     setSubmitted(true)
+    setErroEnvio(null)
     const validationErrors = validate(form)
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors)
       return
     }
+    const file = form.file
+    if (!file) return
 
     setUploading(true)
-    await new Promise((res) => setTimeout(res, 1500))
-    setUploading(false)
-    setSuccess(true)
-
-    setTimeout(() => navigate('/dashboard'), 1500)
+    try {
+      const ehPdf = file.type === 'application/pdf'
+      const arquivo = ehPdf ? await lerComoBase64(file) : await reduzirImagem(file)
+      const nomeArquivo = ehPdf ? file.name : file.name.replace(/\.[^.]+$/, '') + '.jpg'
+      const { nota } = await enviarNota({
+        titulo: form.title.trim(),
+        descricao: form.description.trim(),
+        nomeArquivo,
+        arquivo,
+      })
+      setResultado(nota)
+    } catch (err) {
+      setErroEnvio(err instanceof Error ? err.message : 'Não foi possível enviar o arquivo.')
+    } finally {
+      setUploading(false)
+    }
   }
 
-  if (success) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
-        <div className="bg-white rounded-2xl border border-gray-200 p-10 flex flex-col items-center gap-4 text-center max-w-sm w-full">
-          <div className="w-16 h-16 rounded-full bg-gray-100 flex items-center justify-center">
-            <svg className="w-8 h-8 text-gray-900" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-            </svg>
-          </div>
-          <h2 className="text-xl font-bold text-gray-900">Upload realizado!</h2>
-          <p className="text-sm text-gray-500">Redirecionando para o Dashboard…</p>
+  const header = (
+    <header className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
+      <div className="flex items-center gap-3">
+        <div className="w-8 h-8 rounded-lg bg-gray-900 flex items-center justify-center">
+          <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+          </svg>
         </div>
+        <span className="text-lg font-bold text-gray-900">FileApp</span>
+      </div>
+
+      <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+        <Link to="/dashboard" className="text-gray-500 hover:text-gray-900 transition">
+          Dashboard
+        </Link>
+        <Link to="/upload" className="text-gray-900 border-b-2 border-gray-900 pb-0.5">
+          Upload
+        </Link>
+        <Link to="/perfil" className="text-gray-500 hover:text-gray-900 transition">
+          Perfil
+        </Link>
+      </nav>
+
+      <div className="flex items-center gap-3">
+        <Link to="/perfil" className="flex items-center gap-2 hover:opacity-80 transition">
+          <Avatar />
+          <span className="hidden sm:inline text-sm font-medium text-gray-700">Meu perfil</span>
+        </Link>
+        <button
+          onClick={sair}
+          className="text-sm text-gray-500 hover:text-gray-900 transition font-medium focus:outline-none focus:ring-2 focus:ring-gray-400 rounded px-2 py-1"
+        >
+          Sair
+        </button>
+      </div>
+    </header>
+  )
+
+  // Tela de resultado: mostra o que o sistema leu da nota
+  if (resultado) {
+    const d = resultado.dados
+    const lida = resultado.status === 'lida' && d
+    return (
+      <div className="min-h-screen bg-gray-50 flex flex-col">
+        {header}
+        <main className="flex-1 max-w-2xl mx-auto w-full px-4 sm:px-6 py-8">
+          <div className="bg-white rounded-xl border border-gray-200 p-6 space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-full bg-gray-100 flex items-center justify-center">
+                <svg className="w-6 h-6 text-gray-900" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                </svg>
+              </div>
+              <div>
+                <h1 className="text-xl font-bold text-gray-900">Nota guardada no cofre</h1>
+                <p className="text-sm text-gray-500">{resultado.titulo}</p>
+              </div>
+            </div>
+
+            {lida ? (
+              <>
+                {d.resumo && <p className="text-sm text-gray-700">{d.resumo}</p>}
+                <dl className="grid grid-cols-3 gap-y-2 text-sm">
+                  <dt className="text-gray-500">Loja</dt>
+                  <dd className="col-span-2 text-gray-900">{d.emitente ?? '—'}</dd>
+                  <dt className="text-gray-500">CNPJ</dt>
+                  <dd className="col-span-2 text-gray-900">{d.cnpj ?? '—'}</dd>
+                  <dt className="text-gray-500">Data da compra</dt>
+                  <dd className="col-span-2 text-gray-900">{formatarData(d.dataCompra)}</dd>
+                  <dt className="text-gray-500">Valor total</dt>
+                  <dd className="col-span-2 text-gray-900">{formatarMoeda(d.valorTotal)}</dd>
+                  <dt className="text-gray-500">Garantia</dt>
+                  <dd className="col-span-2 text-gray-900">
+                    {d.garantiaAte
+                      ? `${d.garantiaMeses} meses (até ${formatarData(d.garantiaAte)})`
+                      : 'Não informada no documento'}
+                  </dd>
+                </dl>
+                {d.itens.length > 0 && (
+                  <div>
+                    <h2 className="text-sm font-semibold text-gray-900 mb-1">Itens</h2>
+                    <ul className="text-sm text-gray-700 list-disc pl-5 space-y-0.5">
+                      {d.itens.map((item, i) => (
+                        <li key={i}>
+                          {item.quantidade ? `${item.quantidade}× ` : ''}
+                          {item.descricao}
+                          {item.valorUnitario !== null ? ` — ${formatarMoeda(item.valorUnitario)}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-800">
+                {resultado.status === 'ilegivel'
+                  ? 'O arquivo foi guardado, mas não parece uma nota fiscal legível. Tente enviar uma foto mais nítida.'
+                  : 'O arquivo foi guardado, mas não foi possível ler o conteúdo agora. Você pode tentar enviar de novo mais tarde.'}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                onClick={novoEnvio}
+                className="text-sm font-medium text-gray-600 hover:text-gray-900 transition px-4 py-2.5 rounded-lg border border-gray-300 hover:border-gray-500"
+              >
+                Enviar outra nota
+              </button>
+              <Link
+                to="/dashboard"
+                className="inline-flex items-center bg-gray-900 hover:bg-black text-white text-sm font-semibold px-5 py-2.5 rounded-lg transition"
+              >
+                Ir para o Dashboard
+              </Link>
+            </div>
+          </div>
+        </main>
       </div>
     )
   }
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
-
-      {/* Navbar */}
-      <header className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-gray-900 flex items-center justify-center">
-            <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-            </svg>
-          </div>
-          <span className="text-lg font-bold text-gray-900">FileApp</span>
-        </div>
-
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-          <Link to="/dashboard" className="text-gray-500 hover:text-gray-900 transition">
-            Dashboard
-          </Link>
-          <Link to="/upload" className="text-gray-900 border-b-2 border-gray-900 pb-0.5">
-            Upload
-          </Link>
-          <Link to="/perfil" className="text-gray-500 hover:text-gray-900 transition">
-            Perfil
-          </Link>
-        </nav>
-
-        <div className="flex items-center gap-3">
-          <Link to="/perfil" className="flex items-center gap-2 hover:opacity-80 transition">
-            <Avatar />
-            <span className="hidden sm:inline text-sm font-medium text-gray-700">Meu perfil</span>
-          </Link>
-          <button
-            onClick={sair}
-            className="text-sm text-gray-500 hover:text-gray-900 transition font-medium focus:outline-none focus:ring-2 focus:ring-gray-400 rounded px-2 py-1"
-          >
-            Sair
-          </button>
-        </div>
-      </header>
+      {header}
 
       <main className="flex-1 max-w-2xl mx-auto w-full px-4 sm:px-6 py-8">
 
         {/* Page title */}
         <div className="mb-6">
-          <h1 className="text-2xl font-bold text-gray-900">Enviar arquivo</h1>
-          <p className="text-sm text-gray-500 mt-0.5">Faça upload de um novo arquivo para o seu espaço</p>
+          <h1 className="text-2xl font-bold text-gray-900">Guardar nota fiscal</h1>
+          <p className="text-sm text-gray-500 mt-0.5">
+            Envie a foto ou o PDF da nota. O sistema guarda o arquivo e lê os dados da compra e da garantia.
+          </p>
         </div>
 
         <form onSubmit={handleSubmit} noValidate className="bg-white rounded-xl border border-gray-200 p-6 space-y-6">
@@ -209,7 +347,7 @@ export default function Upload() {
               onChange={handleTextChange}
               aria-describedby={errors.title ? 'title-error' : undefined}
               aria-invalid={!!errors.title}
-              placeholder="Nome descritivo para o arquivo"
+              placeholder="Ex.: Geladeira da cozinha"
               maxLength={100}
               className={`w-full rounded-lg border px-4 py-2.5 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 transition ${
                 errors.title ? 'border-red-400 focus:ring-red-200' : 'border-gray-300 focus:ring-gray-400'
@@ -228,7 +366,7 @@ export default function Upload() {
           {/* Description */}
           <div>
             <label htmlFor="description" className="block text-sm font-medium text-gray-700 mb-1">
-              Descrição <span className="text-gray-400 font-normal">(opcional)</span>
+              Observações <span className="text-gray-400 font-normal">(opcional)</span>
             </label>
             <textarea
               id="description"
@@ -237,7 +375,7 @@ export default function Upload() {
               onChange={handleTextChange}
               aria-describedby={errors.description ? 'description-error' : undefined}
               aria-invalid={!!errors.description}
-              placeholder="Descreva brevemente o conteúdo do arquivo…"
+              placeholder="Ex.: comprada para a casa nova"
               rows={3}
               maxLength={300}
               className={`w-full rounded-lg border px-4 py-2.5 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 resize-none transition ${
@@ -257,11 +395,10 @@ export default function Upload() {
           {/* Drop zone */}
           <div>
             <p className="block text-sm font-medium text-gray-700 mb-1">
-              Arquivo <span className="text-red-500" aria-hidden="true">*</span>
+              Nota fiscal <span className="text-red-500" aria-hidden="true">*</span>
             </p>
 
             {form.file ? (
-              /* Selected file preview */
               <div className="flex items-center gap-3 border border-gray-200 rounded-lg px-4 py-3 bg-gray-50">
                 <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center flex-shrink-0">
                   <svg className="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
@@ -275,8 +412,9 @@ export default function Upload() {
                 <button
                   type="button"
                   onClick={removeFile}
+                  disabled={uploading}
                   aria-label="Remover arquivo"
-                  className="text-gray-400 hover:text-red-500 transition focus:outline-none focus:ring-2 focus:ring-red-200 rounded p-1"
+                  className="text-gray-400 hover:text-red-500 transition focus:outline-none focus:ring-2 focus:ring-red-200 rounded p-1 disabled:opacity-50"
                 >
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -284,7 +422,6 @@ export default function Upload() {
                 </button>
               </div>
             ) : (
-              /* Drop zone */
               <div
                 role="button"
                 tabIndex={0}
@@ -306,16 +443,18 @@ export default function Upload() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
                 </svg>
                 <p className="text-sm font-medium text-gray-700">
-                  {dragging ? 'Solte aqui' : 'Arraste um arquivo ou clique para selecionar'}
+                  {dragging ? 'Solte aqui' : 'Arraste a nota ou clique para selecionar'}
                 </p>
-                <p className="text-xs text-gray-400">PNG, JPEG, GIF, PDF, ZIP, XLSX — máx. {MAX_SIZE_MB} MB</p>
+                <p className="text-xs text-gray-400">
+                  Foto (PNG, JPEG, WEBP) ou PDF de até {MAX_PDF_MB} MB
+                </p>
               </div>
             )}
 
             <input
               ref={fileInputRef}
               type="file"
-              accept=".png,.jpg,.jpeg,.gif,.pdf,.zip,.xlsx"
+              accept=".png,.jpg,.jpeg,.webp,.pdf"
               onChange={handleFileChange}
               className="sr-only"
               aria-hidden="true"
@@ -326,6 +465,10 @@ export default function Upload() {
               <p className="mt-1 text-xs text-red-500">{errors.file}</p>
             )}
           </div>
+
+          {erroEnvio && (
+            <p className="rounded-lg bg-red-100 p-3 text-sm text-red-700">{erroEnvio}</p>
+          )}
 
           {/* Actions */}
           <div className="flex items-center justify-end gap-3 pt-2">
@@ -346,14 +489,14 @@ export default function Upload() {
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
                   </svg>
-                  Enviando…
+                  Guardando e lendo a nota…
                 </>
               ) : (
                 <>
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
                   </svg>
-                  Enviar arquivo
+                  Guardar nota
                 </>
               )}
             </button>

@@ -12,7 +12,7 @@ interface PerfilResumo {
 
 const API_URL = (
   (import.meta.env.VITE_API_URL as string | undefined) ??
-  'https://emvuiak1q2.execute-api.us-east-1.amazonaws.com'
+  'https://api.dinarte.zangado.web.ufersa.dev.br'
 ).replace(/\/$/, '')
 
 export default function Avatar({ tamanho = 32 }: { tamanho?: number }) {

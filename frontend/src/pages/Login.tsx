@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
-import { signIn } from 'aws-amplify/auth'
+import { signIn, signOut } from 'aws-amplify/auth'
 import { GoogleLogin } from '@react-oauth/google'
 
 interface LoginForm {
@@ -56,12 +56,28 @@ export default function Login() {
       return
     }
     try {
-      console.log("Iniciando tentativa de login para:", form.email);
-      await signIn({ username: form.email, password: form.password });
-      navigate('/dashboard');
+      console.log('Iniciando tentativa de login para:', form.email)
+      // Encerra qualquer sessão antiga do Cognito antes de entrar
+      // (evita "There is already a signed in user")
+      try {
+        await signOut()
+      } catch {
+        // sem sessão anterior: segue o fluxo
+      }
+      await signIn({ username: form.email.trim(), password: form.password })
+      navigate('/dashboard')
     } catch (error) {
-      console.error("ERRO DETALHADO DA AWS:", error); 
-      setAuthError('E-mail ou palavra-passe incorretos.');
+      console.error('ERRO DETALHADO DA AWS:', error)
+      const nome = error instanceof Error ? error.name : ''
+      if (nome === 'NotAuthorizedException' || nome === 'UserNotFoundException') {
+        setAuthError('E-mail ou senha incorretos.')
+      } else if (nome === 'UserNotConfirmedException') {
+        setAuthError('Confirme o seu e-mail antes de entrar.')
+      } else if (nome === 'NetworkError' || nome === 'TypeError') {
+        setAuthError('Falha de conexão. Verifique a internet e tente de novo.')
+      } else {
+        setAuthError(`Não foi possível entrar (${nome || 'erro desconhecido'}). Tente novamente.`)
+      }
     }
   }
 
