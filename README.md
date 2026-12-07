@@ -11,6 +11,7 @@ Autor: **Dinarte Rodrigues de Oliveira Filho** · Professor: Walber José
 |---|---|
 | Aplicação (frontend) | https://www.dinarte.zangado.web.ufersa.dev.br |
 | API HTTP (perfil e notas) | https://api.dinarte.zangado.web.ufersa.dev.br |
+| Chat de IA (WebSocket) | wss://chat.dinarte.zangado.web.ufersa.dev.br |
 
 ## Funcionalidades
 
